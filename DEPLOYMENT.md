@@ -17,8 +17,8 @@ TwoGether Cinema Cloud runs 24/7 independently of your laptop with **progressive
 | **Static Frontend** | **Cloudflare Pages** (`frontend/`) | Unlimited bandwidth & requests, 500 builds/mo, `$0` | Never sleeps. Connect custom domain or use `*.pages.dev`. |
 | **Object Storage (HLS + Media)** | **Cloudflare R2** | **10 GB/month** storage, **1M** Class A writes/mo, **10M** Class B reads/mo, **$0 egress bandwidth** | Requires credit/debit card on file for R2 activation (zero charge within 10 GB; server enforces `STORAGE_MAX_GB=9.0` & 24h TTL auto-cleanup). |
 | **24/7 No-Sleep Compute + FFmpeg** | **Oracle Cloud Always Free ARM VM** (`VM.Standard.A1.Flex`) | Up to **4 ARM OCPUs / 24 GB RAM / 200 GB block volume**, 10 TB/mo egress, **$0/mo** | **Never sleeps.** Requires card verification during Oracle signup (card is not billed on Always Free tier). |
-| **No-Card Compute Backup** | **Hugging Face Spaces (Docker)** | **2 vCPU / 16 GB RAM**, `$0`, zero card required | Sleeps only after **48 hours of zero HTTP visits** (wakes automatically on first visit; ephemeral `/tmp` unless using R2 + external/Space storage). |
-| *Why NOT Render / Koyeb Free?* | *Not recommended for 24/7 HEVC* | *Render Free = 0.1 CPU / 512 MB RAM; Koyeb Free = 512 MB RAM* | *Sleeps after 5–15 min inactivity and lacks CPU/RAM for live HEVC transcoding.* |
+| **No-Card Compute Option (With Tradeoffs)** | **Render Free** (`render.yaml`) | **0.1 CPU / 512 MB RAM**, 750 hrs/mo, `$0`, no card required | **Sleeps after 15 min** inactivity & **512 MB RAM is too small** for live 10-bit HEVC FFmpeg transcoding (works for H.264 `-c:v copy`, YouTube, Drive links, Screen Share, Calls). |
+| **Hugging Face Docker Spaces** | **No longer free** (`402` PRO required) | Requires paid **HF PRO** (`$9/mo`) for `cpu-basic` Docker/Gradio | Only Static Spaces remain free on Hugging Face without PRO. |
 
 ---
 
@@ -71,11 +71,11 @@ To host the frontend separately on Cloudflare Pages edge CDN:
 
 ---
 
-## Option B: Zero-Card Cloud Quick Start (Hugging Face Docker Space)
-If you don't want card verification yet:
-1. Create a new **Docker** Space at [huggingface.co/new-space](https://huggingface.co/new-space) (Blank Docker SDK, Public or Private).
-2. Connect/push this repository with `PORT=7860` set in Space **Settings -> Variables and secrets** (plus `MEDIA_SIGNING_SECRET` and optional `R2_*` keys).
-3. HF Spaces provides **2 vCPU / 16 GB RAM** free with FFmpeg included and sleeps only after 48 hours of zero traffic.
+## Option B: Zero-Card Cloud Fallback (Render Free — With Limitations)
+If you have no card for Oracle Cloud Always Free (`$0` verification):
+1. Connect `https://github.com/raashid2600-eng/twogether-cinema-cloud` as a **Docker Web Service (Free Plan)** on Render (using `render.yaml`).
+2. **Honest limitations:** Render Free provides **0.1 CPU / 512 MB RAM** and sleeps after **15 minutes** of zero requests. Real-time 10-bit HEVC transcoding will likely hit memory/CPU limits on Render Free; compatible H.264 MP4s (`-c:v copy`), YouTube, Google Drive/Dropbox links, Local File Sync, Screen Share, WebRTC Calls, and Accounts work cleanly.
+3. *(Note: Hugging Face Docker Spaces previously offered free `cpu-basic`, but as of our live API check now returns `402 Payment Required` unless subscribed to HF PRO.)*
 
 ---
 
