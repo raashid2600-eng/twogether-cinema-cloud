@@ -1,6 +1,6 @@
 ---
 title: TwoGether Cinema Cloud
-emoji: "\U0001F3AC"
+emoji: 🎬
 colorFrom: pink
 colorTo: purple
 sdk: docker
