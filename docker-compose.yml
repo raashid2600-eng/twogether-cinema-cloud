@@ -1,0 +1,38 @@
+services:
+  twogether:
+    build: .
+    container_name: twogether-cinema-cloud
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      DATA_DIR: /data
+      WORK_DIR: /tmp/twogether_work
+      TWOGETHER_CLOUD: "1"
+    volumes:
+      - twogether_data:/data
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: twogether-caddy
+    restart: unless-stopped
+    depends_on:
+      - twogether
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN_NAME: ${DOMAIN_NAME:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  twogether_data:
+  caddy_data:
+  caddy_config:

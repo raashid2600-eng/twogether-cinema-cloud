@@ -1,0 +1,12 @@
+{$DOMAIN_NAME:localhost} {
+	encode zstd gzip
+
+	# Allow large progressive movie uploads without body buffering delays
+	request_body {
+		max_size 2048MB
+	}
+
+	reverse_proxy twogether:8000 {
+		flush_interval -1
+	}
+}

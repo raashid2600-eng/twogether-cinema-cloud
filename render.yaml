@@ -1,11 +1,19 @@
+# Note: Render's Free Web Service sleeps after 15 min of inactivity and only provides
+# 0.1 CPU / 512 MB RAM (insufficient for 24/7 no-sleep or live 10-bit HEVC transcoding).
+# Prefer Oracle Cloud Always Free ARM VM (docker-compose.yml) or Hugging Face Spaces Docker
+# + Cloudflare R2 + Cloudflare Pages. See DEPLOYMENT.md for full free-tier limits.
 services:
   - type: web
-    name: twogether-cinema
-    runtime: python
+    name: twogether-cinema-cloud
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: python server.py
     healthCheckPath: /health
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.10
+      - key: TWOGETHER_CLOUD
+        value: "1"
+      - key: PORT
+        value: "8000"
+      - key: MEDIA_SIGNING_SECRET
+        generateValue: true
+      - key: MAX_UPLOAD_MB
+        value: "450"

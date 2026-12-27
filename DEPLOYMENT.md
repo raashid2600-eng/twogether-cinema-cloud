@@ -1,0 +1,102 @@
+# TwoGether Cinema Cloud — Architecture, Free-Tier Limits & Deployment Guide
+
+TwoGether Cinema Cloud runs 24/7 independently of your laptop with **progressive instant HLS playback**:
+
+1. User picks a movie (`.mkv`, `.mp4`, `10-bit HEVC`, `.avi`, etc.) in the browser.
+2. Browser streams 2 MB chunks to `/api/uploads/init` -> `/chunk` -> `/finish`.
+3. As soon as the first 4 MB arrive (for MKV/WebM/AVI/faststart MP4), `ffmpeg` starts transcoding progressively into 4-second HLS `.ts` segments (`-c:v copy` automatically when source video is already compatible H.264!).
+4. Each completed segment and updated `index.m3u8` is uploaded immediately to **Cloudflare R2** (or persistent disk fallback).
+5. Playback starts in sync for both viewers as soon as the first **2 HLS segments (~4–8 seconds)** are available, while upload and remaining conversion continue in the background.
+
+---
+
+## Realistic Free-Tier Provider Breakdown (Zero-Sleep vs Limits)
+
+| Component | Recommended Zero-Cost Option | Hard Free Limits | Sleeps / Caveats |
+|---|---|---|---|
+| **Static Frontend** | **Cloudflare Pages** (`frontend/`) | Unlimited bandwidth & requests, 500 builds/mo, `$0` | Never sleeps. Connect custom domain or use `*.pages.dev`. |
+| **Object Storage (HLS + Media)** | **Cloudflare R2** | **10 GB/month** storage, **1M** Class A writes/mo, **10M** Class B reads/mo, **$0 egress bandwidth** | Requires credit/debit card on file for R2 activation (zero charge within 10 GB; server enforces `STORAGE_MAX_GB=9.0` & 24h TTL auto-cleanup). |
+| **24/7 No-Sleep Compute + FFmpeg** | **Oracle Cloud Always Free ARM VM** (`VM.Standard.A1.Flex`) | Up to **4 ARM OCPUs / 24 GB RAM / 200 GB block volume**, 10 TB/mo egress, **$0/mo** | **Never sleeps.** Requires card verification during Oracle signup (card is not billed on Always Free tier). |
+| **No-Card Compute Backup** | **Hugging Face Spaces (Docker)** | **2 vCPU / 16 GB RAM**, `$0`, zero card required | Sleeps only after **48 hours of zero HTTP visits** (wakes automatically on first visit; ephemeral `/tmp` unless using R2 + external/Space storage). |
+| *Why NOT Render / Koyeb Free?* | *Not recommended for 24/7 HEVC* | *Render Free = 0.1 CPU / 512 MB RAM; Koyeb Free = 512 MB RAM* | *Sleeps after 5–15 min inactivity and lacks CPU/RAM for live HEVC transcoding.* |
+
+---
+
+## Option A: Deploy 24/7 Zero-Sleep Stack (Cloudflare R2 + Oracle Always Free ARM + Cloudflare Pages)
+
+### 1. Create a Cloudflare R2 Bucket (10 GB Free, Zero Egress Fees)
+1. Sign in to Cloudflare -> **R2 Object Storage** -> **Create bucket** named `twogether-media`.
+2. Go to **Manage R2 API Tokens** -> **Create API Token** with **Object Read & Write** scoped to `twogether-media`.
+3. Copy:
+   - `R2_ACCOUNT_ID`
+   - `R2_ACCESS_KEY_ID`
+   - `R2_SECRET_ACCESS_KEY`
+   - `R2_BUCKET_NAME=twogether-media`
+4. *(Recommended)* Set `R2_PRESIGN_REDIRECT=1` so `.ts` video segments 302-redirect directly from Cloudflare R2 edge (and configure bucket CORS to allow `GET` from your Cloudflare Pages / backend domain).
+
+### 2. Launch 24/7 Zero-Sleep Backend on Oracle Cloud Always Free ARM
+1. Create an Ubuntu 22.04/24.04 instance (`VM.Standard.A1.Flex`, e.g., **2 OCPU + 12 GB RAM**, **$0 Always Free**).
+2. Open ingress ports **80** and **443** in Oracle VCN Security List **and** firewall (`iptables`/`ufw`).
+3. SSH into the VM and install Docker:
+   ```bash
+   curl -fsSL https://get.docker.com | sh
+   sudo usermod -aG docker $USER
+   git clone https://github.com/raashid2600-eng/twogether-cinema-cloud.git
+   cd twogether-cinema-cloud
+   ```
+4. Create `.env` from `.env.example`:
+   ```bash
+   cp .env.example .env
+   python3 -c "import secrets; print('MEDIA_SIGNING_SECRET=' + secrets.token_hex(32))" >> .env
+   # Edit .env and add DOMAIN_NAME=cinema-api.yourdomain.com (or <VM_IP>.sslip.io), R2_* keys, CORS_ALLOWED_ORIGINS
+   ```
+5. Start the 24/7 server + Caddy automatic HTTPS proxy:
+   ```bash
+   docker compose up -d --build
+   ```
+6. Verify `https://YOUR_DOMAIN/health` returns `{"status": "ok", "storageBackend": "r2", ...}`.
+
+### 3. Host Static Frontend on Cloudflare Pages (Optional Split) or Use Built-in Origin
+You already get the full UI directly on your backend HTTPS domain (`https://YOUR_DOMAIN/`).
+To host the frontend separately on Cloudflare Pages edge CDN:
+1. Edit `frontend/static/config.js`:
+   ```js
+   window.TWOGETHER_CONFIG = {
+     apiBase: 'https://YOUR_BACKEND_DOMAIN',
+     wsBase: 'wss://YOUR_BACKEND_DOMAIN',
+   };
+   ```
+2. Set `CORS_ALLOWED_ORIGINS=https://your-site.pages.dev` and `FRONTEND_URL=https://your-site.pages.dev` in backend `.env` and restart (`docker compose restart twogether`).
+3. In Cloudflare Dashboard -> **Workers & Pages** -> **Create** -> **Pages** -> upload `frontend/` (or connect GitHub repo with Build output directory `frontend`, Build command empty).
+
+---
+
+## Option B: Zero-Card Cloud Quick Start (Hugging Face Docker Space)
+If you don't want card verification yet:
+1. Create a new **Docker** Space at [huggingface.co/new-space](https://huggingface.co/new-space) (Blank Docker SDK, Public or Private).
+2. Connect/push this repository with `PORT=7860` set in Space **Settings -> Variables and secrets** (plus `MEDIA_SIGNING_SECRET` and optional `R2_*` keys).
+3. HF Spaces provides **2 vCPU / 16 GB RAM** free with FFmpeg included and sleeps only after 48 hours of zero traffic.
+
+---
+
+## Environment Variables Reference
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HOST` | `0.0.0.0` | Bind address |
+| `PORT` | `8000` | HTTP + WebSocket port (`7860` for HF Spaces) |
+| `DATA_DIR` | `/data` (if writable) | Persistent database & local fallback media directory |
+| `TWOGETHER_DB_PATH` | `$DATA_DIR/twogether.db` | SQLite path for users, sessions, friends, and room locks |
+| `WORK_DIR` | `/tmp/twogether_work` | Temporary chunk upload & active FFmpeg segment scratch |
+| `MEDIA_SIGNING_SECRET` | Random ephemeral per boot (set fixed!) | HMAC-SHA256 secret signing `/media/{stream_id}/*?token=...` |
+| `MAX_UPLOAD_MB` | `2048` | Max uploaded movie size per session |
+| `MEDIA_TTL_HOURS` | `24` | Auto-expire stored HLS streams older than N hours |
+| `STORAGE_MAX_GB` | `9.0` | Auto-evict oldest streams before hitting R2 10 GB cap |
+| `R2_ACCOUNT_ID` | unset | Cloudflare R2 account ID (enables R2 object storage) |
+| `R2_ACCESS_KEY_ID` | unset | Cloudflare R2 S3 access key |
+| `R2_SECRET_ACCESS_KEY` | unset | Cloudflare R2 S3 secret key |
+| `R2_BUCKET_NAME` | `twogether-media` | R2 bucket name |
+| `R2_PRESIGN_REDIRECT` | `0` | Set `1` to redirect `.ts`/`.vtt` fetches to signed R2 URLs |
+| `CORS_ALLOWED_ORIGINS` | `*` | Allowed frontend origins for Cloudflare Pages split mode |
+| `FRONTEND_URL` | unset | Redirect target after Google OAuth when frontend is separate |
+| `GOOGLE_CLIENT_ID` / `SECRET` | unset | Optional Google Sign-In credentials |

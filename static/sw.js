@@ -1,8 +1,9 @@
-const CACHE_NAME = 'twogether-app-v15';
+const CACHE_NAME = 'twogether-cloud-v1';
 const SHELL_ASSETS = [
   '/',
-  '/static/styles.css?v=22',
-  '/static/app.js?v=22',
+  '/static/config.js?v=23',
+  '/static/styles.css?v=23',
+  '/static/app.js?v=23',
   '/static/icon-192.png',
   '/static/icon-512.png',
   '/manifest.webmanifest',
@@ -31,6 +32,9 @@ self.addEventListener('fetch', (event) => {
     url.origin !== self.location.origin ||
     url.pathname.startsWith('/ws') ||
     url.pathname.startsWith('/streams/') ||
+    url.pathname.startsWith('/media/') ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/proxy' ||
     url.pathname === '/health'
   ) {
     return;

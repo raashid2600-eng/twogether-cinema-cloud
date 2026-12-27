@@ -7,6 +7,25 @@
     { urls: 'stun:stun1.l.google.com:19302' },
   ];
 
+  const RUNTIME_CFG = window.TWOGETHER_CONFIG || {};
+  const API_BASE = String(RUNTIME_CFG.apiBase || '').replace(/\/+$/, '');
+  const WS_BASE = String(RUNTIME_CFG.wsBase || '').replace(/\/+$/, '');
+
+  function apiUrl(path) {
+    if (!path) return path;
+    if (/^(https?:)?\/\//i.test(path) || path.startsWith('blob:') || path.startsWith('data:')) {
+      return path;
+    }
+    return API_BASE ? `${API_BASE}${path.startsWith('/') ? path : `/${path}`}` : path;
+  }
+
+  function getWsUrl() {
+    if (WS_BASE) return `${WS_BASE}/ws`;
+    if (API_BASE) return `${API_BASE.replace(/^http/i, 'ws')}/ws`;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+
   // DOM Elements
   const lobbyOverlay = document.getElementById('lobbyOverlay');
   const authTabLoginBtn = document.getElementById('authTabLoginBtn');
@@ -97,6 +116,8 @@
   const convertModal = document.getElementById('convertModal');
   const closeConvertModalBtn = document.getElementById('closeConvertModalBtn');
   const uploadConvertBtn = document.getElementById('uploadConvertBtn');
+  const modalLocalSyncBtn = document.getElementById('modalLocalSyncBtn');
+  const maxUploadTag = document.getElementById('maxUploadTag');
   const convertFileInput = document.getElementById('convertFileInput');
   const pickMovieHeroBtn = document.getElementById('pickMovieHeroBtn');
   const openOttModalInlineBtn = document.getElementById('openOttModalInlineBtn');
@@ -247,8 +268,10 @@
     ytSeekPoll: null,
     ytApiPromise: null,
     cloudHosted: false,
+    maxUploadBytes: 2048 * 1024 * 1024,
     deferredInstallPrompt: null,
     pendingUploadFile: null,
+    activeUploadId: null,
     // Account, Friends, Home Hub & Room Permissions
     authMode: 'login',
     authToken: localStorage.getItem('twogether_token') || '',
@@ -583,7 +606,7 @@
 
   googleAuthBtn?.addEventListener('click', () => {
     if (state.googleEnabled) {
-      window.location.href = '/api/auth/google/start';
+      window.location.href = apiUrl('/api/auth/google/start');
       return;
     }
     if (authErrorBox) {
@@ -1022,11 +1045,7 @@
     clearTimeout(state.reconnectTimer);
     clearInterval(state.pingTimer);
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/ws`;
-    setConnStatus('connecting', 'Connecting…');
-
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(getWsUrl());
     state.ws = ws;
 
     ws.addEventListener('open', () => {
@@ -1203,10 +1222,15 @@
         state.roomSettings = msg.roomSettings || null;
         state.ffmpegAvailable = Boolean(msg.ffmpegAvailable);
         state.cloudHosted = Boolean(msg.cloudHosted);
-        if (state.cloudHosted) {
-          hostPickBtn.classList.add('hidden');
-          hostPickHeroBtn.classList.add('hidden');
+        if (typeof msg.maxUploadBytes === 'number' && msg.maxUploadBytes > 0) {
+          state.maxUploadBytes = msg.maxUploadBytes;
+          if (maxUploadTag) {
+            const mb = Math.round(msg.maxUploadBytes / (1024 * 1024));
+            maxUploadTag.textContent = mb >= 1024 ? `Up to ${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `Up to ${mb} MB`;
+          }
         }
+        hostPickBtn.classList.remove('hidden');
+        hostPickHeroBtn.classList.remove('hidden');
         updateBrowserUrlWithRoom(msg.roomCode);
         roomCodeDisplay.textContent = msg.roomCode;
         renderRoomPermissions();
@@ -1261,9 +1285,12 @@
         } else if (msg.status === 'preparing') {
           emptyStage.classList.add('hidden');
           clearVideoError();
-          localFileLabel.textContent = `🎞️ Preparing ${msg.fileName || 'movie'}…`;
-          setSyncBadge('adjusting', 'Preparing MKV stream (few sec)…');
-          showToast(`Preparing ${msg.fileName || 'movie'} for streaming…`);
+          localFileLabel.textContent = `🎞️ Preparing ${msg.fileName || 'movie'} (progressive HLS)…`;
+          setSyncBadge('adjusting', 'Preparing instant stream…');
+          showToast(`Preparing ${msg.fileName || 'movie'} — playback starts shortly…`);
+        } else if (msg.status === 'waiting_moov') {
+          setSyncBadge('adjusting', 'Waiting for MP4 header…');
+          showToast('MP4 metadata is at the end of this file — upload completing before playback…');
         } else if (msg.status === 'cancelled') {
           setSyncBadge('', state.mediaLoaded ? 'Synced' : 'Waiting for video');
         }
@@ -1589,12 +1616,12 @@
     }
 
     if (state.playerMode === 'ott') {
-      if (pb.isPlaying) {
-        setSyncBadge('synced', actorName ? `OTT Playing (${actorName})` : 'OTT Synced');
+      if (state.playback?.isPlaying) {
+        setSyncBadge('synced', 'OTT Synced');
       } else {
-        setSyncBadge('synced', actorName ? `OTT Paused by ${actorName}` : 'OTT Paused');
+        setSyncBadge('synced', 'OTT Paused');
       }
-      window.pywebview?.api?.ott_sync_remote?.(action || 'sync', target, !!pb.isPlaying, state.ottUrl || '');
+      window.pywebview?.api?.ott_sync_remote?.('sync', computeTargetPosition(state.playback), !!state.playback?.isPlaying, state.ottUrl || '');
       return;
     }
 
@@ -1631,7 +1658,8 @@
         autoplayPrompt.classList.add('hidden');
         setSyncBadge('synced', actorName ? `Playing (${actorName})` : 'Synced');
       } catch (err) {
-        if (!state.audioUnlocked && err?.name === 'NotAllowedError') {
+        if (err?.name === 'NotAllowedError') {
+          state.audioUnlocked = false;
           autoplayPrompt.classList.remove('hidden');
           setSyncBadge('adjusting', 'Tap to start audio');
         } else {
@@ -1791,12 +1819,12 @@
       return;
     }
     if (state.playerMode === 'ott') {
-      if (pb.isPlaying) {
-        setSyncBadge('synced', actorName ? `OTT Playing (${actorName})` : 'OTT Synced');
+      if (state.playback?.isPlaying) {
+        setSyncBadge('synced', 'OTT Synced');
       } else {
-        setSyncBadge('synced', actorName ? `OTT Paused by ${actorName}` : 'OTT Paused');
+        setSyncBadge('synced', 'OTT Paused');
       }
-      window.pywebview?.api?.ott_sync_remote?.(action || 'sync', target, !!pb.isPlaying, state.ottUrl || '');
+      window.pywebview?.api?.ott_sync_remote?.('sync', computeTargetPosition(state.playback), !!state.playback?.isPlaying, state.ottUrl || '');
       return;
     }
 
@@ -2010,13 +2038,25 @@
     sendWs({ type: 'switch_sub_track', subIndex: idx });
   });
 
-  function attachRemoteSubtitles(url, label = 'Subtitles') {
+  async function attachRemoteSubtitles(url, label = 'Subtitles') {
+    const resolved = apiUrl(url);
+    let trackSrc = resolved;
+    try {
+      const res = await fetch(resolved);
+      if (res.ok) {
+        const text = await res.text();
+        if (state.subUrl) URL.revokeObjectURL(state.subUrl);
+        state.subUrl = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
+        trackSrc = state.subUrl;
+      }
+    } catch (_) {}
+
     movieVideo.querySelectorAll('track').forEach((t) => t.remove());
     const track = document.createElement('track');
     track.kind = 'subtitles';
     track.label = label;
     track.srclang = 'en';
-    track.src = url;
+    track.src = trackSrc;
     track.default = true;
     movieVideo.appendChild(track);
     if (movieVideo.textTracks[0]) {
@@ -2235,7 +2275,7 @@
       state.hls = hls;
       let mediaRecoverCount = 0;
       let lastMediaRecoverAt = 0;
-      hls.loadSource(stream.url);
+      hls.loadSource(apiUrl(stream.url));
       hls.attachMedia(movieVideo);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         onReady();
@@ -2280,7 +2320,7 @@
       });
     } else if (movieVideo.canPlayType('application/vnd.apple.mpegurl')) {
       movieVideo.addEventListener('loadedmetadata', onReady, { once: true });
-      movieVideo.src = stream.url;
+      movieVideo.src = apiUrl(stream.url);
       movieVideo.load();
     } else {
       showVideoError('Your browser does not support HLS playback.');
@@ -2332,7 +2372,7 @@
       showVideoError(
         `<strong>"${displayName}" uses 10-bit HEVC (x265), which browsers cannot display directly via Local File.</strong>` +
         `<div class="error-actions">` +
-        `<button type="button" class="btn btn-primary btn-xs" data-err-act="convert">⚡ Convert to Universal .MP4</button>` +
+        `<button type="button" class="btn btn-primary btn-xs" data-err-act="convert">⚡ Stream on Cloud (Instant HLS)</button>` +
         (state.cloudHosted ? '' : `<button type="button" class="btn btn-soft btn-xs" data-err-act="stream">▶ Stream Live Now</button>`) +
         `</div>`
       );
@@ -2427,7 +2467,7 @@
       return;
     }
     const needsProxy = /drive\.google\.com|dropbox\.com/i.test(rawUrl);
-    const playUrl = needsProxy ? `/proxy?url=${encodeURIComponent(rawUrl)}` : rawUrl;
+    const playUrl = needsProxy ? apiUrl(`/proxy?url=${encodeURIComponent(rawUrl)}`) : rawUrl;
     const name = rawUrl.includes('drive.google.com')
       ? 'Google Drive Movie'
       : rawUrl.includes('dropbox.com')
@@ -2442,40 +2482,98 @@
   });
 
   async function streamUploadForConversion(file) {
-    if (!file || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    if (!file || !state.authToken || !state.roomCode) {
+      showToast('Join a room first before uploading a movie');
+      return;
+    }
     convertModal.classList.add('hidden');
     emptyStage.classList.remove('hidden');
     clearVideoError();
     convertProgressBox.classList.remove('hidden');
-    convertProgressLabel.textContent = `Uploading ${file.name}…`;
+    convertProgressLabel.textContent = `Initializing upload for ${file.name}…`;
     convertProgressPct.textContent = '0%';
     convertProgressFill.style.width = '0%';
-    setSyncBadge('adjusting', 'Uploading to converter…');
+    setSyncBadge('adjusting', 'Starting cloud upload…');
 
-    const chunkSize = 256 * 1024;
-    let offset = 0;
-    while (offset < file.size) {
-      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-        showVideoError('Upload interrupted — connection lost.');
-        convertProgressBox.classList.add('hidden');
-        return;
+    let uploadId = null;
+    try {
+      const initRes = await fetch(apiUrl('/api/uploads/init'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${state.authToken}`,
+        },
+        body: JSON.stringify({
+          roomCode: state.roomCode,
+          fileName: file.name,
+          fileSize: file.size,
+        }),
+      });
+      const initData = await initRes.json().catch(() => ({}));
+      if (!initRes.ok || !initData.uploadId) {
+        throw new Error(initData.error || `Upload failed (${initRes.status})`);
       }
-      while (state.ws.bufferedAmount > 2 * 1024 * 1024) {
-        await new Promise((r) => setTimeout(r, 40));
+      uploadId = initData.uploadId;
+      state.activeUploadId = uploadId;
+      const chunkSize = initData.chunkSizeBytes || (2 * 1024 * 1024);
+
+      let offset = 0;
+      while (offset < file.size) {
+        if (state.activeUploadId !== uploadId) return;
+        const end = Math.min(offset + chunkSize, file.size);
+        const slice = file.slice(offset, end);
+        const chunkRes = await fetch(apiUrl(`/api/uploads/${uploadId}/chunk?offset=${offset}`), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Authorization': `Bearer ${state.authToken}`,
+          },
+          body: slice,
+        });
+        if (!chunkRes.ok) {
+          const errJson = await chunkRes.json().catch(() => ({}));
+          throw new Error(errJson.error || `Chunk upload failed (${chunkRes.status})`);
+        }
+        offset = end;
+        const pct = Math.min(100, Math.round((offset / file.size) * 100));
+        convertProgressPct.textContent = `${pct}%`;
+        convertProgressFill.style.width = `${pct}%`;
+        if (emptyStage.classList.contains('hidden')) {
+          // Playback already started progressively! Keep user watching uninterrupted
+          localFileLabel.textContent = `🎞️ ${file.name} (uploading ${pct}%)`;
+        } else {
+          convertProgressLabel.textContent = `Uploading & preparing stream (${file.name})…`;
+        }
       }
-      const slice = file.slice(offset, Math.min(offset + chunkSize, file.size));
-      const buf = await slice.arrayBuffer();
-      state.ws.send(buf);
-      offset += slice.size;
-      const pct = Math.min(100, Math.round((offset / file.size) * 100));
-      convertProgressPct.textContent = `${pct}%`;
-      convertProgressFill.style.width = `${pct}%`;
+
+      await fetch(apiUrl(`/api/uploads/${uploadId}/finish`), {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${state.authToken}` },
+      });
+
+      convertProgressBox.classList.add('hidden');
+      if (state.mediaLoaded) {
+        localFileLabel.textContent = `🎞️ ${file.name}`;
+        showToast('Upload complete — full movie cached for streaming ✓');
+      } else {
+        convertProgressLabel.textContent = `Preparing stream for ${file.name}…`;
+        setSyncBadge('adjusting', 'Building HLS stream…');
+      }
+    } catch (err) {
+      convertProgressBox.classList.add('hidden');
+      showVideoError(`<strong>Upload / Stream Error:</strong><br/>${err?.message || 'Unknown error'}`);
+      setSyncBadge('adjusting', 'Upload failed');
+      if (uploadId) {
+        fetch(apiUrl(`/api/uploads/${uploadId}/cancel`), {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${state.authToken}` },
+        }).catch(() => {});
+      }
+    } finally {
+      if (state.activeUploadId === uploadId) {
+        state.activeUploadId = null;
+      }
     }
-
-    convertProgressLabel.textContent = `Starting server conversion for ${file.name}…`;
-    convertProgressPct.textContent = '0%';
-    convertProgressFill.style.width = '0%';
-    sendWs({ type: 'upload_convert_finish' });
   }
 
   function triggerConvertFlow() {
@@ -2489,7 +2587,10 @@
   videoErrorBox.addEventListener('click', (e) => {
     const act = e.target.closest('[data-err-act]')?.getAttribute('data-err-act');
     if (act === 'stream') sendWs({ type: 'host_pick' });
-    if (act === 'convert') triggerConvertFlow();
+    if (act === 'convert') {
+      if (state.cloudHosted) convertFileInput.click();
+      else triggerConvertFlow();
+    }
   });
 
   hostConvertBtn.addEventListener('click', triggerConvertFlow);
@@ -2500,24 +2601,25 @@
   });
 
   uploadConvertBtn.addEventListener('click', () => convertFileInput.click());
+  modalLocalSyncBtn?.addEventListener('click', () => {
+    convertModal.classList.add('hidden');
+    movieFileInput.click();
+  });
+
   convertFileInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     convertFileInput.value = '';
     if (!file) return;
-    if (file.size > 450 * 1024 * 1024) {
+    if (file.size > state.maxUploadBytes) {
       convertModal.classList.add('hidden');
+      const maxMb = Math.round(state.maxUploadBytes / (1024 * 1024));
       showVideoError(
-        `<strong>"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(0)} MB (over the 450 MB online upload limit).</strong><br/>` +
-        `Click <strong>Download .ZIP ↓</strong> in <strong>Convert MP4</strong> to convert full 1–4 GB movies right on your PC in ~3 minutes!`
+        `<strong>"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(0)} MB (over the ${maxMb} MB server upload limit).</strong><br/>` +
+        `Use <strong>Local File Sync</strong> if both devices have the file, or convert it offline with our Windows Converter.`
       );
       return;
     }
-    state.pendingUploadFile = file;
-    sendWs({
-      type: 'upload_convert_start',
-      fileName: file.name,
-      fileSize: file.size,
-    });
+    streamUploadForConversion(file);
   });
 
   function openOttModal() {
@@ -2565,7 +2667,11 @@
 
   [hostPickBtn, hostPickHeroBtn].forEach((btn) =>
     btn.addEventListener('click', () => {
-      sendWs({ type: 'host_pick' });
+      if (state.cloudHosted) {
+        convertFileInput.click();
+      } else {
+        sendWs({ type: 'host_pick' });
+      }
     })
   );
 
@@ -2603,6 +2709,8 @@
       const lower = file.name.toLowerCase();
       if (lower.endsWith('.srt') || lower.endsWith('.vtt')) {
         loadSubtitleFile(file);
+      } else if (state.cloudHosted && /\.(mkv|avi|wmv|flv|ts|mov)$/i.test(lower)) {
+        streamUploadForConversion(file);
       } else {
         loadLocalVideoFile(file);
       }

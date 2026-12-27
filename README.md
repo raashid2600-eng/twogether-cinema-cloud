@@ -1,24 +1,23 @@
-# TwoGether — Private Cinema & Watch Party App
+# TwoGether Cinema Cloud
 
-Installable web app (PWA) + Windows desktop app launcher + cloud-ready watch-party server.
+24/7 cloud-hosted private watch-party cinema with synchronized playback, progressive instant HLS streaming for MKV / HEVC / MP4 movies, embedded subtitles & multi-audio tracks, YouTube & link watch parties, WebRTC voice/video calls, saved `@username` accounts, friends list, and room access locks.
 
-## Deploy Online 24/7 in 1 Click
+## Key Capabilities
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/raashid2600-eng/twogether-cinema)
+- **Instant Progressive Cloud Streaming**: Upload movies in 2 MB HTTP chunks; FFmpeg begins HLS segmentation immediately and publishes segments progressively so both viewers start watching within seconds without waiting for full conversion.
+- **Persistent Cloud Object Storage**: Supports **Cloudflare R2** (`boto3` S3v4 + HMAC-signed `/media/{stream_id}/*?token=...` URLs) with automatic persistent disk fallback (`DATA_DIR/media`) and 24-hour / 9 GB budget reaper.
+- **Zero-Sleep 24/7 Cloud Architecture**: Single `aiohttp` server (HTTP + WebSockets + progressive upload + signed media + SSRF-safe proxy) ready for Docker / Oracle Cloud Always Free ARM (`docker-compose.yml` + `Caddyfile`) and optional Cloudflare Pages static frontend (`frontend/`).
+- **Full Feature Parity**: Real-time play/pause/seek sync, YouTube watch parties, Local File Sync, WebRTC voice/video call HUD & screen share, embedded + `.SRT`/`.VTT` subtitles, saved accounts, friends, room permissions, and PWA support.
 
-Or deploy manually on **Render / Railway / Fly.io** using `render.yaml`, `Dockerfile`, `Procfile`, and `requirements.txt`.
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for architecture details, realistic free-tier limits, environment variables, and step-by-step deployment instructions.
 
-## Features
-- **Real-time Sync Engine**: Clock-calibrated WebSocket sync (`play`, `pause`, `seek`, `rate`) with smooth drift correction.
-- **Multiple Watch Modes**:
-  - **Local File Sync**: Zero-buffering HD playback when both people pick the same `.mp4`/`.webm` file.
-  - **YouTube Sync**: Paste any YouTube link to watch together inside the room.
-  - **Host MKV / 10-Bit HEVC Streaming** (when running locally): Hardware-accelerated HLS streaming via `ffmpeg` + automatic `.vtt` subtitle extraction.
-  - **Screen / Player Share**: Stream VLC or a browser tab with stereo audio over WebRTC.
-- **Voice & Video Call**: Built-in WebRTC picture-in-picture cam & mic with movie volume ducking.
-- **Installable App (PWA)**: Click **Install App** in Edge/Chrome/Android/iOS, or double-click **`Launch TwoGether App.bat`** on Windows.
+## Local Quick Start
 
-## Make It Searchable on Google
-1. Connect a custom domain (e.g. `twogethercinema.com`) to your Render/Railway deployment.
-2. `/robots.txt` and `/sitemap.xml` are served automatically for your domain.
-3. Verify your domain in [Google Search Console](https://search.google.com/search-console) and submit `/sitemap.xml`.
+```bash
+python -m venv .venv
+.venv/Scripts/activate   # Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+python server.py
+```
+
+Open `http://localhost:8000`.
