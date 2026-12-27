@@ -71,6 +71,15 @@ To host the frontend separately on Cloudflare Pages edge CDN:
 
 ---
 
+### 1-Command Bare-Linux Install (Hoody / Ubuntu VPS)
+Inside any Ubuntu/Debian machine with root/sudo:
+```bash
+curl -fsSL https://raw.githubusercontent.com/raashid2600-eng/twogether-cinema-cloud/main/setup_linux.sh | bash
+```
+It installs Python 3 + FFmpeg, sets up `.venv`, creates `.env` with a generated `MEDIA_SIGNING_SECRET`, configures 24/7 `systemd` (or background loop), and starts the server on port `8000`.
+
+---
+
 ## Option B: Zero-Card Cloud Fallback (Render Free — With Limitations)
 If you have no card for Oracle Cloud Always Free (`$0` verification):
 1. Connect `https://github.com/raashid2600-eng/twogether-cinema-cloud` as a **Docker Web Service (Free Plan)** on Render (using `render.yaml`).
